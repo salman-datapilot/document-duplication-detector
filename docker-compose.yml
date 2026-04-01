@@ -1,0 +1,25 @@
+version: "3.9"
+
+services:
+  zatca-xray:
+    build: .
+    image: zatca-xray-poc:latest
+    container_name: zatca-xray-poc
+    ports:
+      - "8501:8501"
+    restart: unless-stopped
+    volumes:
+      # Persist exported reports across restarts
+      - zatca_outputs:/app/data/outputs
+    environment:
+      - STREAMLIT_SERVER_HEADLESS=true
+      - STREAMLIT_BROWSER_GATHER_USAGE_STATS=false
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:8501/_stcore/health" ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  zatca_outputs:
