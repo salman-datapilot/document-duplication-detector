@@ -1,9 +1,0 @@
-scan_id,plate_number,timestamp,location,image_path,vehicle_type,scan_type,orientation
-SCN-001,ABC-1234,2026-03-15 08:30:00,Jeddah Port Gate A,data/sample_images/truck_scan_01.png,heavy_truck,full_body,lateral
-SCN-002,XYZ-5678,2026-03-15 09:15:00,Jeddah Port Gate B,data/sample_images/truck_scan_02.png,container_truck,full_body,lateral
-SCN-003,ABC-1234,2026-03-20 14:45:00,Riyadh Checkpoint 3,data/sample_images/truck_scan_03.png,heavy_truck,full_body,lateral
-SCN-004,DEF-9012,2026-03-21 07:00:00,Dammam Border Post,data/sample_images/truck_scan_04.png,tanker,partial,top_down
-SCN-005,XYZ-5678,2026-03-25 11:30:00,Jeddah Port Gate A,data/sample_images/truck_scan_05.png,container_truck,full_body,lateral
-SCN-006,GHI-3456,2026-03-26 16:20:00,Riyadh Checkpoint 1,data/sample_images/truck_scan_06.png,light_truck,full_body,lateral
-SCN-007,ABC-1234,2026-03-28 10:10:00,Jeddah Port Gate A,data/sample_images/truck_scan_07.png,heavy_truck,full_body,lateral
-SCN-008,DEF-9012,2026-03-30 08:45:00,Dammam Border Post,data/sample_images/truck_scan_08.png,tanker,partial,top_down

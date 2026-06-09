@@ -1,7 +1,7 @@
 """
 Preprocessing Module
 =====================
-Normalise, denoise, and align image pairs before comparison.
+Normalize and prepare document image pairs for comparison.
 """
 
 from __future__ import annotations
@@ -10,130 +10,71 @@ from typing import Tuple
 
 import cv2
 import numpy as np
-from skimage import exposure
 
 import config
-from modules.utils import resize_to_match
+
+_PAD_COLOR = (128, 128, 128)  # neutral gray padding for letterbox
 
 
-# ── Public API ───────────────────────────────────────────────────────
-
-def preprocess_pipeline(
-    img: np.ndarray,
-    target_size: Tuple[int, int] = config.DEFAULT_IMAGE_SIZE,
-    denoise: bool = True,
-    equalize: bool = True,
-) -> np.ndarray:
-    """
-    Full preprocessing pipeline for a single image.
-
-    Steps executed in order:
-        1. Convert to grayscale (if colour)
-        2. Resize to target dimensions
-        3. Denoise (optional)
-        4. Histogram equalisation / CLAHE (optional)
-    """
-    img = _to_grayscale(img)
-    img = resize_to_match(img, target_size)
-    if denoise:
-        img = _denoise(img)
-    if equalize:
-        img = _clahe(img)
-    return img
-
-
-def preprocess_pair(
+def preprocess_for_comparison(
     img_a: np.ndarray,
     img_b: np.ndarray,
     target_size: Tuple[int, int] = config.DEFAULT_IMAGE_SIZE,
-    denoise: bool = True,
-    equalize: bool = True,
-    align: bool = True,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """
-    Preprocess and optionally align two images.
-
-    Returns the processed (img_a, img_b) tuple.
+    Letterbox-resize and brightness-normalize a document image pair.
+    Color is preserved — document colors (logos, photos) are meaningful.
     """
-    a = preprocess_pipeline(img_a, target_size, denoise, equalize)
-    b = preprocess_pipeline(img_b, target_size, denoise, equalize)
-    if align:
-        a, b = _align_images(a, b)
+    a = _normalize_single(img_a, target_size)
+    b = _normalize_single(img_b, target_size)
     return a, b
+
+
+def normalize_brightness(img: np.ndarray) -> np.ndarray:
+    """
+    Apply CLAHE on the L-channel of LAB color space to normalize brightness
+    while preserving hue and saturation.
+    """
+    if len(img.shape) == 2:
+        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+        return clahe.apply(img)
+    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
+    l_ch, a_ch, b_ch = cv2.split(lab)
+    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+    l_ch = clahe.apply(l_ch)
+    return cv2.cvtColor(cv2.merge([l_ch, a_ch, b_ch]), cv2.COLOR_LAB2BGR)
 
 
 # ── Internal helpers ─────────────────────────────────────────────────
 
-def _to_grayscale(img: np.ndarray) -> np.ndarray:
-    if len(img.shape) == 3:
-        return cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+
+def _normalize_single(img: np.ndarray, target_size: Tuple[int, int]) -> np.ndarray:
+    img = _ensure_bgr(img)
+    img = _letterbox(img, target_size)
+    img = normalize_brightness(img)
     return img
 
 
-def _denoise(img: np.ndarray, h: int = 10) -> np.ndarray:
-    """Non-local means denoising."""
-    return cv2.fastNlMeansDenoising(img, None, h=h, templateWindowSize=7, searchWindowSize=21)
-
-
-def _clahe(img: np.ndarray, clip_limit: float = 2.0, tile_size: int = 8) -> np.ndarray:
-    """Contrast-Limited Adaptive Histogram Equalisation."""
-    clahe = cv2.createCLAHE(clipLimit=clip_limit, tileGridSize=(tile_size, tile_size))
-    return clahe.apply(img)
-
-
-def _histogram_equalize(img: np.ndarray) -> np.ndarray:
-    """Simple global histogram equalization."""
-    return cv2.equalizeHist(img)
-
-
-def _intensity_normalize(img: np.ndarray) -> np.ndarray:
-    """Stretch intensity to full 0-255 range."""
-    return cv2.normalize(img, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
-
-
-def _align_images(
-    ref: np.ndarray,
-    moving: np.ndarray,
-    max_features: int = 5000,
-    good_match_pct: float = 0.15,
-) -> Tuple[np.ndarray, np.ndarray]:
+def _letterbox(img: np.ndarray, target_size: Tuple[int, int]) -> np.ndarray:
     """
-    Feature-based alignment using ORB + homography.
-    *ref* stays fixed; *moving* is warped to match.
-    Falls back to the original pair if alignment fails.
+    Resize to fit within target_size while preserving aspect ratio.
+    Pad remaining area with neutral gray.
     """
-    try:
-        orb = cv2.ORB_create(max_features)
-        kp1, des1 = orb.detectAndCompute(ref, None)
-        kp2, des2 = orb.detectAndCompute(moving, None)
+    tw, th = target_size
+    ih, iw = img.shape[:2]
+    scale = min(tw / iw, th / ih)
+    new_w, new_h = int(iw * scale), int(ih * scale)
 
-        if des1 is None or des2 is None or len(kp1) < 4 or len(kp2) < 4:
-            return ref, moving
+    resized = cv2.resize(img, (new_w, new_h), interpolation=cv2.INTER_AREA)
 
-        matcher = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=False)
-        matches = matcher.knnMatch(des2, des1, k=2)
+    canvas = np.full((th, tw, 3), _PAD_COLOR, dtype=np.uint8)
+    x_off = (tw - new_w) // 2
+    y_off = (th - new_h) // 2
+    canvas[y_off: y_off + new_h, x_off: x_off + new_w] = resized
+    return canvas
 
-        # Lowe's ratio test
-        good = []
-        for m_n in matches:
-            if len(m_n) == 2:
-                m, n = m_n
-                if m.distance < 0.75 * n.distance:
-                    good.append(m)
 
-        if len(good) < 4:
-            return ref, moving
-
-        src_pts = np.float32([kp2[m.queryIdx].pt for m in good]).reshape(-1, 1, 2)
-        dst_pts = np.float32([kp1[m.trainIdx].pt for m in good]).reshape(-1, 1, 2)
-
-        H, mask = cv2.findHomography(src_pts, dst_pts, cv2.RANSAC, 5.0)
-        if H is None:
-            return ref, moving
-
-        h, w = ref.shape[:2]
-        aligned = cv2.warpPerspective(moving, H, (w, h))
-        return ref, aligned
-    except Exception:
-        # If alignment fails for any reason, return originals
-        return ref, moving
+def _ensure_bgr(img: np.ndarray) -> np.ndarray:
+    if len(img.shape) == 2:
+        return cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+    return img

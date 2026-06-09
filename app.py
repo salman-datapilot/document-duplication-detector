@@ -1,8 +1,8 @@
 """
-ZATCA X-Ray Scan Analysis & Comparison — Streamlit App
-=======================================================
+Document Duplication Detector — Streamlit App
+==============================================
+Upload two document photos to check if they are images of the same document.
 
-AI-powered X-ray image comparison system for border inspection.
 Run with:  streamlit run app.py
 """
 
@@ -17,574 +17,258 @@ import numpy as np
 import streamlit as st
 from PIL import Image
 
-# ── Ensure project root is on sys.path ──────────────────────────────
-
 PROJECT_ROOT = Path(__file__).resolve().parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 import config
-from modules.ingestion import (
-    ingest_uploaded_file,
-    ingest_from_path,
-    load_metadata,
-    list_sample_images,
-)
-from modules.matcher import find_previous_scan, find_all_scans, resolve_image_path
-from modules.preprocessing import preprocess_pair
-from modules.comparison import run_comparison, ComparisonResult
-from modules.anomaly_detection import detect_anomalies, AnomalyReport
-from modules.visualization import (
-    draw_anomaly_overlay,
-    create_heatmap,
-    create_diff_overlay,
-    side_by_side,
-    create_matplotlib_figure,
-)
-from modules.reporting import (
-    export_json,
-    export_csv_summary,
-    generate_text_interpretation,
-    build_json_report,
-)
-from modules.utils import numpy_to_bytes, cv2_to_pil
+from modules.ingestion import ingest_uploaded_file
+from modules.duplication_scorer import score_duplication, DuplicationResult
+from modules.visualization import side_by_side, score_breakdown_chart
+from modules.reporting import export_json, generate_text_report
+from modules.utils import cv2_to_pil, numpy_to_bytes
 
-# ═════════════════════════════════════════════════════════════════════
-# Page Configuration
-# ═════════════════════════════════════════════════════════════════════
+# ── Page config ──────────────────────────────────────────────────────
 
 st.set_page_config(
     page_title=config.APP_TITLE,
-    page_icon="🔬",
+    page_icon="🔍",
     layout="wide",
     initial_sidebar_state="expanded",
 )
 
-# ═════════════════════════════════════════════════════════════════════
-# Custom CSS
-# ═════════════════════════════════════════════════════════════════════
-
 st.markdown("""
 <style>
-    /* ── Global ─────────────────────────────────────────── */
-    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap');
-
-    .stApp {
-        font-family: 'Inter', sans-serif;
-    }
-
-    /* ── Header banner ──────────────────────────────────── */
-    .hero-banner {
-        background: linear-gradient(135deg, #0a1628 0%, #1a365d 40%, #2d5a8e 70%, #1a8a6e 100%);
-        padding: 2.5rem 2rem;
-        border-radius: 16px;
-        margin-bottom: 2rem;
-        position: relative;
-        overflow: hidden;
-    }
-    .hero-banner::before {
-        content: "";
-        position: absolute;
-        top: -50%;
-        right: -20%;
-        width: 500px;
-        height: 500px;
-        background: radial-gradient(circle, rgba(26,138,110,0.25) 0%, transparent 70%);
-        border-radius: 50%;
-    }
-    .hero-banner h1 {
-        color: #ffffff;
-        font-size: 2rem;
-        font-weight: 700;
-        margin: 0 0 0.25rem 0;
-        position: relative;
-    }
-    .hero-banner .subtitle {
-        color: rgba(255,255,255,0.75);
-        font-size: 1rem;
-        font-weight: 300;
-        position: relative;
-    }
-    .hero-banner .version {
-        color: rgba(255,255,255,0.5);
-        font-size: 0.75rem;
-        position: relative;
-    }
-
-    /* ── Metric cards ───────────────────────────────────── */
-    .metric-card {
-        background: linear-gradient(145deg, #0f172a, #1e293b);
-        border: 1px solid rgba(99,102,241,0.2);
+    .verdict-badge {
         border-radius: 12px;
-        padding: 1.25rem 1.5rem;
+        padding: 18px 28px;
         text-align: center;
-        transition: transform 0.2s, box-shadow 0.2s;
-    }
-    .metric-card:hover {
-        transform: translateY(-2px);
-        box-shadow: 0 8px 24px rgba(99,102,241,0.15);
-    }
-    .metric-card .value {
-        font-size: 2rem;
+        font-size: 1.6rem;
         font-weight: 700;
-        background: linear-gradient(135deg, #6366f1, #06b6d4);
-        -webkit-background-clip: text;
-        -webkit-text-fill-color: transparent;
+        letter-spacing: 1px;
+        margin-bottom: 12px;
     }
-    .metric-card .label {
-        color: #94a3b8;
-        font-size: 0.8rem;
-        text-transform: uppercase;
-        letter-spacing: 0.05em;
-        margin-top: 0.25rem;
-    }
-
-    /* ── Severity badges ────────────────────────────────── */
-    .severity-badge {
-        display: inline-block;
-        padding: 0.3em 0.9em;
-        border-radius: 20px;
-        font-weight: 600;
-        font-size: 0.85rem;
-        letter-spacing: 0.03em;
-    }
-    .severity-low    { background: #064e3b; color: #6ee7b7; }
-    .severity-medium { background: #78350f; color: #fcd34d; }
-    .severity-high   { background: #7f1d1d; color: #fca5a5; }
-
-    /* ── Section dividers ───────────────────────────────── */
-    .section-header {
-        border-left: 4px solid #6366f1;
-        padding-left: 0.75rem;
-        margin: 2rem 0 1rem 0;
-        font-weight: 600;
-        font-size: 1.15rem;
-    }
-
-    /* ── Sidebar polish ─────────────────────────────────── */
-    section[data-testid="stSidebar"] {
-        background: linear-gradient(180deg, #0f172a 0%, #1e293b 100%);
-    }
-    section[data-testid="stSidebar"] .stMarkdown h2 {
-        color: #e2e8f0;
-    }
-
-    /* ── Info box ────────────────────────────────────────── */
-    .info-box {
-        background: rgba(99,102,241,0.08);
-        border: 1px solid rgba(99,102,241,0.25);
-        border-radius: 10px;
-        padding: 1rem 1.25rem;
-        margin: 0.5rem 0;
-        font-size: 0.9rem;
-    }
-
-    /* ── Hide Streamlit branding ────────────────────────── */
-    #MainMenu {visibility: hidden;}
-    footer {visibility: hidden;}
+    .duplicate     { background: #e74c3c22; border: 2px solid #e74c3c; color: #e74c3c; }
+    .likely        { background: #e67e2222; border: 2px solid #e67e22; color: #e67e22; }
+    .inconclusive  { background: #f1c40f22; border: 2px solid #f1c40f; color: #f1c40f; }
+    .not-duplicate { background: #2ecc7122; border: 2px solid #2ecc71; color: #2ecc71; }
+    .signal-bar-label { font-size: 0.85rem; color: #aaa; margin-bottom: 2px; }
+    .stButton>button { width: 100%; }
 </style>
 """, unsafe_allow_html=True)
 
-
-# ═════════════════════════════════════════════════════════════════════
-# Hero Banner
-# ═════════════════════════════════════════════════════════════════════
-
-st.markdown(f"""
-<div class="hero-banner">
-    <h1>🔬 {config.APP_TITLE}</h1>
-    <div class="subtitle">{config.APP_DESCRIPTION}</div>
-    <div class="version">v{config.APP_VERSION}</div>
-</div>
-""", unsafe_allow_html=True)
-
-
-# ═════════════════════════════════════════════════════════════════════
-# Sidebar — Controls
-# ═════════════════════════════════════════════════════════════════════
+# ── Sidebar ───────────────────────────────────────────────────────────
 
 with st.sidebar:
-    st.markdown("## ⚙️ Analysis Controls")
-    st.markdown("---")
+    st.title("⚙️ Settings")
+    st.divider()
 
-    # ── Comparison method ────────────────────────────────
-    comparison_method = st.selectbox(
-        "Comparison Method",
-        options=config.COMPARISON_METHODS,
-        index=config.COMPARISON_METHODS.index(config.DEFAULT_COMPARISON_METHOD),
-        help="Algorithm used to compute differences between scans.",
+    use_ocr = st.toggle("Enable OCR Text Comparison", value=True,
+                        help="Extract and compare text content. More accurate but slower.")
+
+    st.subheader("Signal Weights")
+    w_feature = st.slider("Feature Matching", 0.0, 1.0, 0.45, 0.05)
+    w_ssim    = st.slider("SSIM",             0.0, 1.0, 0.20, 0.05)
+    w_ocr     = st.slider("OCR Text",         0.0, 1.0, 0.20, 0.05) if use_ocr else 0.0
+    w_hash    = st.slider("Perceptual Hash",  0.0, 1.0, 0.15, 0.05)
+
+    total_w = w_feature + w_ssim + w_ocr + w_hash
+    if abs(total_w) < 0.01:
+        st.warning("All weights are zero — using defaults.")
+        custom_weights = None
+    else:
+        # Normalize so they sum to 1
+        custom_weights = {
+            "feature": w_feature / total_w,
+            "ssim":    w_ssim    / total_w,
+            "ocr":     w_ocr     / total_w,
+            "hash":    w_hash    / total_w,
+        }
+
+    st.divider()
+    st.caption(f"{config.APP_TITLE} v{config.VERSION}")
+    st.caption(config.APP_DESCRIPTION)
+
+# ── Hero ──────────────────────────────────────────────────────────────
+
+st.title("🔍 Document Duplication Detector")
+st.markdown(
+    "Upload two photos of documents to determine whether they are images "
+    "of the **same physical document** or two different documents."
+)
+st.divider()
+
+# ── Upload section ────────────────────────────────────────────────────
+
+col_a, col_b = st.columns(2)
+
+with col_a:
+    st.subheader("Document A")
+    upload_a = st.file_uploader(
+        "Upload first document", type=["jpg", "jpeg", "png", "bmp", "tiff", "webp"],
+        key="upload_a",
     )
+    if upload_a:
+        st.image(upload_a, use_container_width=True)
 
-    # ── Sensitivity ──────────────────────────────────────
-    sensitivity = st.slider(
-        "Sensitivity Threshold",
-        min_value=5,
-        max_value=100,
-        value=config.DEFAULT_SENSITIVITY_THRESHOLD,
-        step=1,
-        help="Lower = more sensitive (detects subtler differences).",
+with col_b:
+    st.subheader("Document B")
+    upload_b = st.file_uploader(
+        "Upload second document", type=["jpg", "jpeg", "png", "bmp", "tiff", "webp"],
+        key="upload_b",
     )
+    if upload_b:
+        st.image(upload_b, use_container_width=True)
 
-    # ── Minimum area ─────────────────────────────────────
-    min_area = st.slider(
-        "Min Anomaly Area (px)",
-        min_value=100,
-        max_value=5000,
-        value=config.DEFAULT_MIN_ANOMALY_AREA,
-        step=100,
-        help="Ignore anomaly regions smaller than this threshold.",
-    )
+st.divider()
 
-    st.markdown("---")
-
-    # ── Preprocessing options ────────────────────────────
-    st.markdown("### 🔧 Preprocessing")
-    apply_denoise = st.checkbox("Apply Denoising", value=True)
-    apply_equalize = st.checkbox("Apply CLAHE Equalisation", value=True)
-    apply_align = st.checkbox("Align Images (ORB)", value=True)
-
-    st.markdown("---")
-
-    # ── Display options ──────────────────────────────────
-    st.markdown("### 📊 Display")
-    show_preprocessing = st.checkbox("Show Preprocessing Outputs", value=False)
-    show_raw_diff = st.checkbox("Show Raw Diff Map", value=True)
-    show_heatmap = st.checkbox("Show Heatmap Overlay", value=True)
-
-    st.markdown("---")
-
-    # ── Mode ─────────────────────────────────────────────
-    st.markdown("### 📋 Input Mode")
-    input_mode = st.radio(
-        "Select mode",
-        options=["Manual Upload", "Metadata Matching"],
-        index=0,
-        help="Manual: upload two images. Metadata: match by plate number.",
-    )
-
-
-# ═════════════════════════════════════════════════════════════════════
-# Main Panel — Image Input
-# ═════════════════════════════════════════════════════════════════════
-
-st.markdown('<div class="section-header">📥 Image Input</div>', unsafe_allow_html=True)
-
-prev_image = None
-curr_image = None
-matched_meta = None
-
-if input_mode == "Manual Upload":
-    col_prev, col_curr = st.columns(2)
-
-    with col_prev:
-        st.markdown("#### Previous Scan")
-        prev_upload = st.file_uploader(
-            "Upload previous X-ray scan",
-            type=["png", "jpg", "jpeg", "bmp", "tiff", "tif"],
-            key="prev_upload",
-        )
-        if prev_upload is not None:
-            try:
-                prev_image = ingest_uploaded_file(prev_upload)
-                st.image(prev_upload, caption="Previous Scan", use_container_width=True)
-            except Exception as e:
-                st.error(f"Error loading previous scan: {e}")
-
-    with col_curr:
-        st.markdown("#### Current Scan")
-        curr_upload = st.file_uploader(
-            "Upload current X-ray scan",
-            type=["png", "jpg", "jpeg", "bmp", "tiff", "tif"],
-            key="curr_upload",
-        )
-        if curr_upload is not None:
-            try:
-                curr_image = ingest_uploaded_file(curr_upload)
-                st.image(curr_upload, caption="Current Scan", use_container_width=True)
-            except Exception as e:
-                st.error(f"Error loading current scan: {e}")
-
-else:
-    # ── Metadata Matching Mode ───────────────────────────
-    metadata = load_metadata()
-    if metadata.empty:
-        st.warning(
-            "No metadata found. Place a `scans.csv` in `data/metadata/` "
-            "or upload a CSV below."
-        )
-        uploaded_csv = st.file_uploader("Upload metadata CSV", type=["csv"], key="meta_csv")
-        if uploaded_csv is not None:
-            import pandas as pd
-            metadata = pd.read_csv(uploaded_csv)
-
-    if not metadata.empty:
-        plate_numbers = sorted(metadata["plate_number"].dropna().unique().tolist())
-        selected_plate = st.selectbox("Select Plate Number", plate_numbers)
-
-        if selected_plate:
-            all_scans = find_all_scans(selected_plate, metadata)
-            st.markdown(f"**{len(all_scans)} scan(s)** found for plate `{selected_plate}`")
-
-            if len(all_scans) >= 2:
-                st.dataframe(all_scans[["scan_id", "timestamp", "location", "vehicle_type"]], use_container_width=True)
-
-                prev_record = all_scans.iloc[1].to_dict()
-                curr_record = all_scans.iloc[0].to_dict()
-                matched_meta = {"previous": prev_record, "current": curr_record}
-
-                st.markdown('<div class="info-box">'
-                            f'<b>Previous:</b> {prev_record.get("scan_id")} — {prev_record.get("timestamp")}<br>'
-                            f'<b>Current:</b> {curr_record.get("scan_id")} — {curr_record.get("timestamp")}'
-                            '</div>', unsafe_allow_html=True)
-
-                try:
-                    prev_path = resolve_image_path(prev_record)
-                    curr_path = resolve_image_path(curr_record)
-                    prev_image = ingest_from_path(prev_path)
-                    curr_image = ingest_from_path(curr_path)
-
-                    col_a, col_b = st.columns(2)
-                    with col_a:
-                        st.image(cv2_to_pil(prev_image), caption="Previous Scan", use_container_width=True)
-                    with col_b:
-                        st.image(cv2_to_pil(curr_image), caption="Current Scan", use_container_width=True)
-
-                except FileNotFoundError as e:
-                    st.warning(
-                        f"Image files not found on disk: {e}\n\n"
-                        "You can still use Manual Upload mode or add sample images "
-                        "to `data/sample_images/`."
-                    )
-            elif len(all_scans) == 1:
-                st.info("Only one scan found for this plate. Need at least two for comparison.")
-            else:
-                st.info("No scans found for this plate number.")
-
-
-# ═════════════════════════════════════════════════════════════════════
-# Run Comparison
-# ═════════════════════════════════════════════════════════════════════
-
-st.markdown("---")
-
-can_compare = prev_image is not None and curr_image is not None
-
-if not can_compare:
-    st.markdown(
-        '<div class="info-box">'
-        '📌 Upload or select <b>two X-ray scans</b> to begin analysis.'
-        '</div>',
-        unsafe_allow_html=True,
-    )
+# ── Run analysis ──────────────────────────────────────────────────────
 
 run_btn = st.button(
-    "🚀  Run Comparison Analysis",
-    disabled=not can_compare,
-    use_container_width=True,
+    "🔍 Analyse Documents",
     type="primary",
+    disabled=(upload_a is None or upload_b is None),
 )
 
-if run_btn and can_compare:
-    with st.spinner("Processing scans..."):
-        # ── Step 1: Preprocess ───────────────────────────
-        prev_proc, curr_proc = preprocess_pair(
-            prev_image,
-            curr_image,
-            target_size=config.DEFAULT_IMAGE_SIZE,
-            denoise=apply_denoise,
-            equalize=apply_equalize,
-            align=apply_align,
+if upload_a is None or upload_b is None:
+    st.info("Upload both documents above to run the analysis.")
+    st.stop()
+
+if not run_btn and "result" not in st.session_state:
+    st.stop()
+
+if run_btn:
+    try:
+        img_a = ingest_uploaded_file(upload_a)
+        img_b = ingest_uploaded_file(upload_b)
+    except ValueError as e:
+        st.error(str(e))
+        st.stop()
+
+    with st.spinner("Analysing documents… this may take a moment for OCR."):
+        result: DuplicationResult = score_duplication(
+            img_a, img_b,
+            weights=custom_weights,
+            use_ocr=use_ocr,
         )
+    st.session_state["result"] = result
+    st.session_state["img_a"] = img_a
+    st.session_state["img_b"] = img_b
 
-        # ── Step 2: Compare ─────────────────────────────
-        comparison = run_comparison(
-            prev_proc, curr_proc,
-            method=comparison_method,
-            threshold=sensitivity,
-        )
+# ── Display results ───────────────────────────────────────────────────
 
-        # ── Step 3: Detect anomalies ────────────────────
-        report = detect_anomalies(
-            comparison,
-            min_area=min_area,
-        )
+result: DuplicationResult = st.session_state["result"]
+img_a = st.session_state["img_a"]
+img_b = st.session_state["img_b"]
 
-        # ── Step 4: Visualize ───────────────────────────
-        overlay_img = draw_anomaly_overlay(curr_proc, report)
-        heatmap_img = create_heatmap(comparison.diff_map)
-        diff_overlay = create_diff_overlay(curr_proc, comparison.diff_map)
+st.header("Results")
 
-    # ═════════════════════════════════════════════════════
-    # Results Display
-    # ═════════════════════════════════════════════════════
+# Verdict badge
+verdict_css = {
+    "DUPLICATE":        "duplicate",
+    "LIKELY DUPLICATE": "likely",
+    "INCONCLUSIVE":     "inconclusive",
+    "NOT DUPLICATE":    "not-duplicate",
+    "ANALYSIS FAILED":  "inconclusive",
+}.get(result.verdict, "inconclusive")
 
-    st.markdown('<div class="section-header">📊 Analysis Results</div>', unsafe_allow_html=True)
-
-    # ── Metric cards ─────────────────────────────────────
-    m1, m2, m3, m4 = st.columns(4)
-    with m1:
-        st.markdown(f'''
-            <div class="metric-card">
-                <div class="value">{len(report.regions)}</div>
-                <div class="label">Anomaly Regions</div>
-            </div>
-        ''', unsafe_allow_html=True)
-    with m2:
-        st.markdown(f'''
-            <div class="metric-card">
-                <div class="value">{report.anomaly_score:.2f}</div>
-                <div class="label">Anomaly Score</div>
-            </div>
-        ''', unsafe_allow_html=True)
-    with m3:
-        ssim_display = f"{comparison.ssim_score:.4f}" if comparison.ssim_score is not None else "N/A"
-        st.markdown(f'''
-            <div class="metric-card">
-                <div class="value">{ssim_display}</div>
-                <div class="label">SSIM Score</div>
-            </div>
-        ''', unsafe_allow_html=True)
-    with m4:
-        sev_class = f"severity-{report.severity}"
-        st.markdown(f'''
-            <div class="metric-card">
-                <div class="value"><span class="severity-badge {sev_class}">{report.severity.upper()}</span></div>
-                <div class="label">Severity Level</div>
-            </div>
-        ''', unsafe_allow_html=True)
-
-    st.markdown("")
-
-    # ── Preprocessed images (optional) ───────────────────
-    if show_preprocessing:
-        st.markdown('<div class="section-header">🔧 Preprocessing Output</div>', unsafe_allow_html=True)
-        cp1, cp2 = st.columns(2)
-        with cp1:
-            st.image(cv2_to_pil(prev_proc), caption="Previous (Preprocessed)", use_container_width=True)
-        with cp2:
-            st.image(cv2_to_pil(curr_proc), caption="Current (Preprocessed)", use_container_width=True)
-
-    # ── Comparison visuals ───────────────────────────────
-    st.markdown('<div class="section-header">🔍 Comparison Visuals</div>', unsafe_allow_html=True)
-
-    tab_overlay, tab_heatmap, tab_diff, tab_sidebyside = st.tabs([
-        "Anomaly Overlay", "Heatmap", "Diff Map", "Side-by-Side"
-    ])
-
-    with tab_overlay:
-        st.image(
-            cv2_to_pil(cv2.cvtColor(overlay_img, cv2.COLOR_BGR2RGB)),
-            caption="Anomaly Detection Overlay (Current Scan)",
-            use_container_width=True,
-        )
-    with tab_heatmap:
-        st.image(
-            cv2_to_pil(cv2.cvtColor(diff_overlay, cv2.COLOR_BGR2RGB)),
-            caption="Difference Heatmap Overlay",
-            use_container_width=True,
-        )
-    with tab_diff:
-        if show_raw_diff:
-            st.image(
-                cv2_to_pil(comparison.diff_map),
-                caption="Raw Difference Map",
-                use_container_width=True,
-            )
-        if comparison.thresholded is not None:
-            st.image(
-                cv2_to_pil(comparison.thresholded),
-                caption="Thresholded Binary Mask",
-                use_container_width=True,
-            )
-    with tab_sidebyside:
-        sbs = side_by_side(prev_proc, curr_proc)
-        st.image(
-            cv2_to_pil(cv2.cvtColor(sbs, cv2.COLOR_BGR2RGB)),
-            caption="Side-by-Side: Previous vs Current",
-            use_container_width=True,
-        )
-
-    # ── Findings Summary ─────────────────────────────────
-    st.markdown('<div class="section-header">📋 Findings Summary</div>', unsafe_allow_html=True)
-
-    st.markdown(report.summary)
-
-    if report.regions:
-        with st.expander("🔎 Detailed Region Breakdown", expanded=False):
-            for i, r in enumerate(report.regions, 1):
-                sev_class = f"severity-{r.severity}"
-                st.markdown(
-                    f"**Region {i}** — "
-                    f'<span class="severity-badge {sev_class}">{r.severity.upper()}</span> '
-                    f"| Area: `{r.area}px` | Confidence: `{r.confidence:.0%}` "
-                    f"| Location: `({r.centroid[0]}, {r.centroid[1]})` "
-                    f"| BBox: `x={r.bbox[0]}, y={r.bbox[1]}, w={r.bbox[2]}, h={r.bbox[3]}`",
-                    unsafe_allow_html=True,
-                )
-
-    # ── Matched metadata (if available) ──────────────────
-    if matched_meta:
-        with st.expander("🏷️ Matched Scan Metadata", expanded=False):
-            import pandas as pd
-            meta_df = pd.DataFrame([matched_meta.get("previous", {}), matched_meta.get("current", {})],
-                                     index=["Previous", "Current"])
-            st.dataframe(meta_df, use_container_width=True)
-
-    # ── Text report ──────────────────────────────────────
-    with st.expander("📝 Full Text Report", expanded=False):
-        text_report = generate_text_interpretation(report, comparison)
-        st.code(text_report, language=None)
-
-    # ═════════════════════════════════════════════════════
-    # Export Section
-    # ═════════════════════════════════════════════════════
-
-    st.markdown('<div class="section-header">📤 Export Results</div>', unsafe_allow_html=True)
-
-    exp1, exp2, exp3 = st.columns(3)
-
-    with exp1:
-        # ── JSON report download ─────────────────────────
-        json_str = export_json(report, comparison, metadata=matched_meta)
-        st.download_button(
-            label="⬇️  Download JSON Report",
-            data=json_str,
-            file_name="zatca_xray_report.json",
-            mime="application/json",
-            use_container_width=True,
-        )
-
-    with exp2:
-        # ── Annotated image download ─────────────────────
-        overlay_bytes = numpy_to_bytes(overlay_img)
-        st.download_button(
-            label="⬇️  Download Annotated Image",
-            data=overlay_bytes,
-            file_name="zatca_xray_annotated.png",
-            mime="image/png",
-            use_container_width=True,
-        )
-
-    with exp3:
-        # ── CSV summary download ─────────────────────────
-        csv_str = export_csv_summary(report, comparison)
-        st.download_button(
-            label="⬇️  Download CSV Summary",
-            data=csv_str,
-            file_name="zatca_xray_summary.csv",
-            mime="text/csv",
-            use_container_width=True,
-        )
-
-
-# ═════════════════════════════════════════════════════════════════════
-# Footer
-# ═════════════════════════════════════════════════════════════════════
-
-st.markdown("---")
 st.markdown(
-    '<div style="text-align:center; color:#64748b; font-size:0.8rem;">'
-    f'ZATCA X-Ray Analysis POC — v{config.APP_VERSION} — Built for demonstration purposes'
-    '</div>',
+    f'<div class="verdict-badge {verdict_css}">'
+    f'{result.verdict} &nbsp;—&nbsp; {result.confidence:.0%} confidence'
+    f'</div>',
     unsafe_allow_html=True,
 )
+
+# Quality / detection notices
+quality = getattr(result, "analysis_quality", "good")
+if quality == "failed":
+    st.error("Analysis failed — no signal could be computed. Check that the images are valid documents.")
+elif quality == "degraded":
+    st.warning("Analysis quality is degraded — document boundary was not detected in one or both images.")
+if not result.doc_detected_a:
+    st.caption("⚠️ Document A: no clear boundary detected — used full image.")
+if not result.doc_detected_b:
+    st.caption("⚠️ Document B: no clear boundary detected — used full image.")
+if getattr(result, "alignment_failed", False):
+    st.caption("⚠️ Geometric alignment failed — SSIM computed on unaligned images.")
+if not result.ocr_available and use_ocr:
+    st.caption("ℹ️ OCR extracted no text from either image — OCR signal excluded.")
+
+st.divider()
+
+# Score breakdown chart
+st.subheader("Signal Breakdown")
+fig = score_breakdown_chart(
+    hash_score=result.hash_score,
+    feature_score=result.feature_score,
+    ssim_score=result.ssim_score,
+    ocr_score=result.ocr_score,
+    ocr_available=result.ocr_available,
+    confidence=result.confidence,
+    verdict=result.verdict,
+)
+st.pyplot(fig)
+
+st.divider()
+
+# Tabs for detailed views
+tab_features, tab_docs, tab_text, tab_export = st.tabs(
+    ["Matched Features", "Cropped Documents", "Extracted Text", "Export"]
+)
+
+with tab_features:
+    st.subheader("ORB Feature Matches")
+    st.caption(f"Feature match score: {result.feature_score:.1%}")
+    match_pil = cv2_to_pil(result.match_image)
+    st.image(match_pil, use_container_width=True)
+
+with tab_docs:
+    st.subheader("Side-by-Side Comparison")
+    composite = side_by_side(img_a, img_b, labels=("Document A", "Document B"))
+    st.image(cv2_to_pil(composite), use_container_width=True)
+
+with tab_text:
+    st.subheader("OCR Extracted Text")
+    if not result.ocr_available:
+        st.info("OCR was disabled or no text was detected in either image.")
+    else:
+        tc1, tc2 = st.columns(2)
+        with tc1:
+            st.markdown("**Document A**")
+            st.text_area("", value=result.text_a or "(no text found)", height=200,
+                         key="text_a_display", disabled=True)
+        with tc2:
+            st.markdown("**Document B**")
+            st.text_area("", value=result.text_b or "(no text found)", height=200,
+                         key="text_b_display", disabled=True)
+        st.metric("Text Similarity", f"{result.ocr_score:.1%}")
+
+with tab_export:
+    st.subheader("Export Report")
+
+    json_str = export_json(result)
+    st.download_button(
+        "⬇️ Download JSON Report",
+        data=json_str.encode("utf-8"),
+        file_name="duplication_report.json",
+        mime="application/json",
+    )
+
+    text_report = generate_text_report(result)
+    st.download_button(
+        "⬇️ Download Text Report",
+        data=text_report.encode("utf-8"),
+        file_name="duplication_report.txt",
+        mime="text/plain",
+    )
+
+    match_bytes = numpy_to_bytes(result.match_image)
+    st.download_button(
+        "⬇️ Download Feature Match Image",
+        data=match_bytes,
+        file_name="feature_matches.png",
+        mime="image/png",
+    )
+
+    with st.expander("Preview JSON"):
+        st.json(json_str)

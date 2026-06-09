@@ -1,12 +1,12 @@
 """
 Visualization Module
 =====================
-Render heatmaps, overlays, bounding boxes, and side-by-side composites.
+Side-by-side comparisons, feature match lines, and score breakdown charts.
 """
 
 from __future__ import annotations
 
-from typing import List, Optional, Tuple
+from typing import Tuple
 
 import cv2
 import numpy as np
@@ -14,147 +14,119 @@ import matplotlib.pyplot as plt
 from matplotlib.figure import Figure
 
 import config
-from modules.anomaly_detection import AnomalyRegion, AnomalyReport
-from modules.comparison import ComparisonResult
-from modules.utils import overlay_colormap
-
-
-def draw_anomaly_overlay(
-    base_image: np.ndarray,
-    report: AnomalyReport,
-    box_color: Tuple[int, int, int] = config.BOUNDING_BOX_COLOR,
-    thickness: int = config.BOUNDING_BOX_THICKNESS,
-    show_labels: bool = True,
-) -> np.ndarray:
-    """
-    Draw bounding boxes and labels on top of the base image.
-
-    Returns a BGR colour image.
-    """
-    if len(base_image.shape) == 2:
-        canvas = cv2.cvtColor(base_image, cv2.COLOR_GRAY2BGR)
-    else:
-        canvas = base_image.copy()
-
-    for i, region in enumerate(report.regions, 1):
-        x, y, w, h = region.bbox
-        # Colour-code by severity
-        colour = _severity_colour(region.severity)
-        cv2.rectangle(canvas, (x, y), (x + w, y + h), colour, thickness)
-
-        if show_labels:
-            label = f"#{i} {region.severity.upper()} ({region.confidence:.0%})"
-            font = cv2.FONT_HERSHEY_SIMPLEX
-            scale = 0.45
-            t_thick = 1
-            (tw, th), _ = cv2.getTextSize(label, font, scale, t_thick)
-            # Background for text
-            cv2.rectangle(canvas, (x, y - th - 6), (x + tw + 4, y), colour, -1)
-            cv2.putText(canvas, label, (x + 2, y - 4), font, scale, (0, 0, 0), t_thick)
-
-    return canvas
-
-
-def create_heatmap(diff_map: np.ndarray) -> np.ndarray:
-    """Apply JET colourmap to a greyscale diff map. Returns BGR."""
-    return overlay_colormap(diff_map, cv2.COLORMAP_JET)
-
-
-def create_diff_overlay(
-    base_image: np.ndarray,
-    diff_map: np.ndarray,
-    alpha: float = config.OVERLAY_ALPHA,
-) -> np.ndarray:
-    """
-    Blend a coloured heatmap of *diff_map* on top of *base_image*.
-    """
-    if len(base_image.shape) == 2:
-        base_bgr = cv2.cvtColor(base_image, cv2.COLOR_GRAY2BGR)
-    else:
-        base_bgr = base_image.copy()
-
-    heatmap = create_heatmap(diff_map)
-    blended = cv2.addWeighted(heatmap, alpha, base_bgr, 1 - alpha, 0)
-    return blended
 
 
 def side_by_side(
     img_a: np.ndarray,
     img_b: np.ndarray,
-    labels: Tuple[str, str] = ("Previous Scan", "Current Scan"),
+    labels: Tuple[str, str] = ("Document A", "Document B"),
     gap: int = 10,
 ) -> np.ndarray:
-    """
-    Create a horizontal side-by-side composite of two images.
-    """
-    # Ensure same height
-    ha, wa = img_a.shape[:2]
-    hb, wb = img_b.shape[:2]
+    """Create a horizontal composite of two BGR images with labels."""
+    a = _ensure_bgr(img_a)
+    b = _ensure_bgr(img_b)
+
+    ha, wa = a.shape[:2]
+    hb, wb = b.shape[:2]
     target_h = max(ha, hb)
     if ha != target_h:
-        img_a = cv2.resize(img_a, (int(wa * target_h / ha), target_h))
+        a = cv2.resize(a, (int(wa * target_h / ha), target_h))
     if hb != target_h:
-        img_b = cv2.resize(img_b, (int(wb * target_h / hb), target_h))
+        b = cv2.resize(b, (int(wb * target_h / hb), target_h))
 
-    # Convert to BGR if needed
-    if len(img_a.shape) == 2:
-        img_a = cv2.cvtColor(img_a, cv2.COLOR_GRAY2BGR)
-    if len(img_b.shape) == 2:
-        img_b = cv2.cvtColor(img_b, cv2.COLOR_GRAY2BGR)
+    separator = np.full((target_h, gap, 3), 40, dtype=np.uint8)
+    composite = np.hstack([a, separator, b])
 
-    separator = np.ones((target_h, gap, 3), dtype=np.uint8) * 40
-    composite = np.hstack([img_a, separator, img_b])
-
-    # Add labels
     font = cv2.FONT_HERSHEY_SIMPLEX
-    cv2.putText(composite, labels[0], (10, 30), font, 0.7, (0, 255, 200), 2)
-    cv2.putText(composite, labels[1], (img_a.shape[1] + gap + 10, 30), font, 0.7, (0, 255, 200), 2)
+    cv2.putText(composite, labels[0], (10, 28), font, 0.7, (0, 230, 200), 2)
+    cv2.putText(composite, labels[1], (a.shape[1] + gap + 10, 28), font, 0.7, (0, 230, 200), 2)
 
     return composite
 
 
-def create_matplotlib_figure(
-    prev_img: np.ndarray,
-    curr_img: np.ndarray,
-    diff_map: np.ndarray,
-    overlay_img: np.ndarray,
-    report: AnomalyReport,
+def score_breakdown_chart(
+    hash_score: float,
+    feature_score: float,
+    ssim_score: float,
+    ocr_score: float,
+    ocr_available: bool,
+    confidence: float,
+    verdict: str,
 ) -> Figure:
     """
-    Generate a polished multi-panel matplotlib figure for export.
+    Horizontal bar chart showing individual signal scores and the combined verdict.
     """
-    fig, axes = plt.subplots(2, 2, figsize=(14, 10))
-    fig.suptitle("ZATCA X-Ray Anomaly Comparison Report", fontsize=14, fontweight="bold")
+    labels = ["Perceptual Hash", "Feature Match", "SSIM", "OCR Text"]
+    values = [hash_score, feature_score, ssim_score, ocr_score]
+    colors = [_score_color(v) for v in values]
 
-    axes[0, 0].imshow(prev_img, cmap="gray")
-    axes[0, 0].set_title("Previous Scan")
-    axes[0, 0].axis("off")
+    if not ocr_available:
+        labels[-1] = "OCR Text (N/A)"
+        colors[-1] = "#888888"
 
-    axes[0, 1].imshow(curr_img, cmap="gray")
-    axes[0, 1].set_title("Current Scan")
-    axes[0, 1].axis("off")
+    verdict_color = {
+        "DUPLICATE": "#e74c3c",
+        "LIKELY DUPLICATE": "#e67e22",
+        "INCONCLUSIVE": "#f1c40f",
+        "NOT DUPLICATE": "#2ecc71",
+    }.get(verdict, "#95a5a6")
 
-    axes[1, 0].imshow(diff_map, cmap="hot")
-    axes[1, 0].set_title("Difference Heatmap")
-    axes[1, 0].axis("off")
+    fig, (ax_bars, ax_verdict) = plt.subplots(
+        1, 2, figsize=(10, 3.5),
+        gridspec_kw={"width_ratios": [3, 1]},
+    )
+    fig.patch.set_facecolor("#1a1a2e")
+    for ax in (ax_bars, ax_verdict):
+        ax.set_facecolor("#16213e")
 
-    if len(overlay_img.shape) == 3:
-        axes[1, 1].imshow(cv2.cvtColor(overlay_img, cv2.COLOR_BGR2RGB))
-    else:
-        axes[1, 1].imshow(overlay_img, cmap="gray")
-    axes[1, 1].set_title(f"Anomaly Overlay — Score: {report.anomaly_score:.2f}")
-    axes[1, 1].axis("off")
+    bars = ax_bars.barh(labels, values, color=colors, height=0.5, edgecolor="#333")
+    ax_bars.set_xlim(0, 1)
+    ax_bars.set_xlabel("Score", color="white")
+    ax_bars.set_title("Signal Breakdown", color="white", fontsize=11)
+    ax_bars.tick_params(colors="white")
+    for spine in ax_bars.spines.values():
+        spine.set_edgecolor("#444")
 
-    plt.tight_layout(rect=[0, 0, 1, 0.95])
+    for bar, val in zip(bars, values):
+        ax_bars.text(
+            min(val + 0.02, 0.95), bar.get_y() + bar.get_height() / 2,
+            f"{val:.0%}", va="center", color="white", fontsize=9,
+        )
+
+    ax_verdict.set_xlim(0, 1)
+    ax_verdict.set_ylim(0, 1)
+    ax_verdict.axis("off")
+    ax_verdict.add_patch(
+        plt.Rectangle((0.05, 0.35), 0.9, 0.3, color=verdict_color, zorder=1)
+    )
+    ax_verdict.text(
+        0.5, 0.50, verdict, ha="center", va="center",
+        color="white", fontsize=9, fontweight="bold", zorder=2,
+    )
+    ax_verdict.text(
+        0.5, 0.25, f"{confidence:.0%} confidence",
+        ha="center", va="center", color="#cccccc", fontsize=9,
+    )
+    ax_verdict.set_title("Verdict", color="white", fontsize=11)
+
+    plt.tight_layout(pad=1.2)
     return fig
 
 
-# ── Internal helpers ─────────────────────────────────────────────────
+# ── Helpers ──────────────────────────────────────────────────────────
 
-def _severity_colour(severity: str) -> Tuple[int, int, int]:
-    """Return BGR colour for severity level."""
-    return {
-        "low":    (0, 200, 0),      # green
-        "medium": (0, 180, 255),    # orange
-        "high":   (0, 0, 255),      # red
-    }.get(severity, (255, 255, 255))
+
+def _ensure_bgr(img: np.ndarray) -> np.ndarray:
+    if len(img.shape) == 2:
+        return cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+    return img
+
+
+def _score_color(score: float) -> str:
+    if score >= 0.75:
+        return "#e74c3c"   # red → high similarity
+    if score >= 0.50:
+        return "#e67e22"   # orange
+    if score >= 0.30:
+        return "#f1c40f"   # yellow
+    return "#2ecc71"       # green → low similarity / not duplicate

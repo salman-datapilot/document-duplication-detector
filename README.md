@@ -1,190 +1,129 @@
-# ZATCA X-Ray Scan Analysis & Comparison System — POC
+# Document Duplication Detector
 
-> **AI-powered X-ray image comparison for border inspection workflows**
+> Determine whether two camera-captured document photos are images of the same physical document.
 
-## 🎯 Purpose
-
-This Proof of Concept demonstrates how AI and computer vision can automate the comparison of truck and cargo X-ray images captured at different times or locations. The system identifies:
-
-- Changes in truck structure
-- Additions or removals in cargo
-- Suspicious anomalies between historical and current scans
-
-Built for **ZATCA** to evaluate technical feasibility before full enterprise deployment.
+Upload two photos of a document (ID card, utility bill, contract, passport, etc.) and the system returns a **DUPLICATE / NOT DUPLICATE** verdict with a confidence score, using four complementary signals: SIFT feature matching, SSIM, perceptual hashing, and OCR text comparison.
 
 ---
 
-## 🚀 Quick Start
+## Quick Start
 
-### Prerequisites
-
-- Python 3.9+
-- pip
-
-### Installation
+**Requirements:** Python 3.9+
 
 ```bash
-# Navigate to the project
-cd zatca_xray_poc
-
-# Create virtual environment (recommended)
-python -m venv venv
-source venv/bin/activate  # macOS/Linux
-# venv\Scripts\activate   # Windows
-
-# Install dependencies
 pip install -r requirements.txt
-```
 
-### Generate Sample Images (Optional)
-
-If you don't have real X-ray images, generate synthetic test images:
-
-```bash
+# Generate sample test images (optional)
 python generate_samples.py
-```
 
-### Run the Application
-
-```bash
+# Launch the app
 streamlit run app.py
 ```
 
-The app will open at `http://localhost:8501`.
+Opens at `http://localhost:8501`.
 
 ---
 
-## 📁 Project Structure
+## How It Works
+
+Each pair of document images goes through a 4-signal pipeline:
+
+| Signal | Weight | What it detects |
+|--------|--------|----------------|
+| SIFT Feature Matching | 45% | Matching keypoints (content-level similarity) |
+| SSIM | 20% | Pixel-structure similarity after geometric alignment |
+| Perceptual Hash (pHash + dHash + wHash) | 15% | Overall visual fingerprint |
+| OCR Text Similarity | 20% | Matching text content (names, numbers, dates) |
+
+**Verdict thresholds (combined score):**
+
+| Score | Verdict |
+|-------|---------|
+| ≥ 85% | DUPLICATE |
+| 70–84% | LIKELY DUPLICATE |
+| 40–69% | INCONCLUSIVE |
+| < 40% | NOT DUPLICATE |
+
+The OCR signal is critical for distinguishing same-format different-content documents (e.g. two different ID cards that share the same layout but have different names and numbers).
+
+---
+
+## Document Detection
+
+Before comparison, the system attempts to automatically detect the document boundary in each photo (handles desk/hand backgrounds), perspective-correct it to a flat top-down view, and crop it. If no clear boundary is found, the full image is used as a fallback.
+
+---
+
+## Project Structure
 
 ```
-zatca_xray_poc/
-│
-├── app.py                    # Main Streamlit application
-├── config.py                 # Central configuration
-├── requirements.txt          # Python dependencies
-├── generate_samples.py       # Generate synthetic test images
-├── README.md                 # This file
-│
-├── data/
-│   ├── sample_images/        # Sample X-ray images
-│   ├── metadata/
-│   │   └── scans.csv         # Scan metadata database
-│   └── outputs/              # Exported reports
+document-duplication-detector/
+├── app.py                        # Streamlit web UI
+├── config.py                     # Central configuration & thresholds
+├── requirements.txt
+├── generate_samples.py           # Generate synthetic test document pairs
 │
 ├── modules/
-│   ├── ingestion.py          # Image loading & validation
-│   ├── matcher.py            # Plate-based scan matching
-│   ├── preprocessing.py      # Normalisation & alignment
-│   ├── comparison.py         # Diff & SSIM comparison engine
-│   ├── anomaly_detection.py  # Contour & severity detection
-│   ├── visualization.py      # Overlays, heatmaps, composites
-│   ├── reporting.py          # JSON/CSV/text export
-│   └── utils.py              # Shared utilities
+│   ├── document_detector.py      # Boundary detection + perspective correction
+│   ├── feature_matcher.py        # SIFT keypoint matching + RANSAC homography
+│   ├── hash_comparator.py        # pHash / dHash / wHash comparison
+│   ├── ocr_extractor.py          # EasyOCR text extraction + similarity
+│   ├── duplication_scorer.py     # Combines all signals → DuplicationResult
+│   ├── preprocessing.py          # Letterbox resize + CLAHE brightness normalisation
+│   ├── ingestion.py              # Image loading from uploads / filesystem
+│   ├── visualization.py          # Match-line drawing + score breakdown chart
+│   ├── reporting.py              # JSON + text report export
+│   └── utils.py                  # Shared image helpers
 │
-└── assets/
-    └── sample_ui_images/     # UI screenshots
+└── data/
+    ├── sample_images/            # Generated test document pairs
+    └── outputs/                  # Exported reports
 ```
 
 ---
 
-## 🧪 Usage Guide
+## Sample Test Pairs
 
-### Mode A — Manual Comparison
+`generate_samples.py` creates three pairs for testing:
 
-1. Select **Manual Upload** in the sidebar
-2. Upload a **previous scan** and a **current scan**
-3. Adjust sensitivity and method in the sidebar
-4. Click **🚀 Run Comparison Analysis**
-5. Review results and export
-
-### Mode B — Metadata-Based Matching
-
-1. Select **Metadata Matching** in the sidebar
-2. Choose a plate number from the dropdown
-3. The system retrieves the latest two scans automatically
-4. Click **🚀 Run Comparison Analysis**
-
-### Controls
-
-| Control | Description |
-|---------|-------------|
-| **Comparison Method** | Absolute Diff, SSIM, or Combined |
-| **Sensitivity** | Lower = more sensitive detection |
-| **Min Anomaly Area** | Filter out small noise regions |
-| **Denoising** | Non-local means noise reduction |
-| **CLAHE** | Contrast-limited adaptive histogram equalisation |
-| **Align (ORB)** | Feature-based image registration |
+| Files | Expected verdict |
+|-------|-----------------|
+| `same_doc_A.jpg` / `same_doc_B.jpg` | DUPLICATE — same ID card, different camera captures |
+| `diff_id_A.jpg` / `diff_id_B.jpg` | NOT DUPLICATE — two different ID cards, same format |
+| `doc_contract.jpg` / `doc_invoice.jpg` | NOT DUPLICATE — entirely different document types |
 
 ---
 
-## 📊 Output Formats
+## Export Formats
 
-### JSON Report
+Results can be exported from the **Export** tab:
 
-```json
-{
-  "report_generated_at": "2026-03-28T10:00:00+00:00",
-  "comparison_method": "Combined (Diff + SSIM)",
-  "ssim_score": 0.8234,
-  "anomaly_summary": {
-    "total_regions": 3,
-    "anomaly_score": 0.45,
-    "severity": "medium"
-  },
-  "regions": [
-    {
-      "id": 1,
-      "bbox": {"x": 120, "y": 200, "w": 80, "h": 60},
-      "confidence": 0.72,
-      "severity": "high"
-    }
-  ]
-}
+- **JSON** — structured report with all signal scores and metadata
+- **Text** — human-readable summary
+- **PNG** — feature match visualization image
+
+---
+
+## Configuration
+
+All thresholds and weights are in `config.py`:
+
+```python
+COMPARISON_WEIGHTS = {"feature": 0.45, "ssim": 0.20, "ocr": 0.20, "hash": 0.15}
+VERDICT_THRESHOLDS = {"duplicate": 0.85, "likely_duplicate": 0.70, "inconclusive": 0.40}
+OCR_LANGUAGES = ["en", "ar"]   # English + Arabic
+SIFT_N_FEATURES = 5000
 ```
 
-### Annotated Image
-
-PNG with colour-coded bounding boxes:
-- 🟢 Green = Low severity
-- 🟡 Orange = Medium severity
-- 🔴 Red = High severity
-
-### CSV Summary
-
-One row per detected anomaly region with area, confidence, and location.
-
 ---
 
-## ⚠️ Known Limitations
+## Dependencies
 
-- **Demo-grade only** — not validated for production customs inspection
-- No deep learning models; uses classical CV methods
-- Image alignment may fail on very dissimilar images
-- No GPU acceleration (not needed at POC scale)
-- Metadata matching is file-based (no database)
-- No authentication or multi-user support
-
----
-
-## 🗺️ Future Roadmap
-
-This POC is designed to evolve into an enterprise system:
-
-| Phase | Enhancement |
-|-------|-------------|
-| **API Layer** | REST API for ingestion from border systems |
-| **Database** | PostgreSQL/TimescaleDB for scan indexing |
-| **Deep Learning** | Custom anomaly detection models trained on ZATCA data |
-| **GPU** | CUDA acceleration for batch processing |
-| **Containerisation** | Docker + Kubernetes for on-prem deployment |
-| **Multi-user** | Role-based access control for operators |
-| **Audit Trail** | Immutable logging of all comparisons |
-| **Feedback Loop** | Operator labels improve model accuracy |
-| **Device Support** | Adapters for multiple X-ray scanner manufacturers |
-| **Batch Processing** | Queue-based processing for high throughput |
-
----
-
-## 📄 License
-
-Internal use — ZATCA Proof of Concept.
+| Package | Purpose |
+|---------|---------|
+| `streamlit` | Web UI |
+| `opencv-python-headless` | SIFT, homography, image processing |
+| `easyocr` | Text extraction |
+| `imagehash` | Perceptual hashing |
+| `scikit-image` | SSIM computation |
+| `numpy`, `Pillow`, `matplotlib` | Core utilities |
